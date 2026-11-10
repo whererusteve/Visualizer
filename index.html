@@ -48,11 +48,33 @@
           <option value="21600">6 hours / sec</option>
         </select>
         <div class="time"><span id="time-local"></span> <span id="time-utc" class="muted"></span></div>
+        <button id="share" class="btn" title="Get a link to this place and moment">↗ Share</button>
+        <button id="record" class="btn" title="Save a video of the map with its sound (up to 90 seconds)">⏺ Record clip</button>
       </div>
     </section>
 
     <section class="timeline-wrap">
       <canvas id="timeline" aria-label="Timeline of rhythms at the listening point. Drag to scrub through time."></canvas>
+    </section>
+
+    <section class="cycles">
+      <h2>Cycles within cycles</h2>
+      <p class="muted small">One day inside one moon month inside one year, at your listening point. Drag any ring to turn time at that ring's pace.</p>
+      <div class="cycles-body">
+        <canvas id="dial" aria-label="Cycle dial: day, moon month and year rings. Drag a ring to move through time."></canvas>
+        <dl class="facts">
+          <dt><i style="background:var(--sun)"></i>Day <span class="muted">inner ring</span></dt>
+          <dd id="fact-day">—</dd>
+          <dd class="muted small">Sky colour through the 24 hours. The blue line is the tide, the pale strip shows when the moon is up, and dots mark peak moments.</dd>
+          <dt><i style="background:var(--moon)"></i>Moon month <span class="muted">middle ring</span></dt>
+          <dd id="fact-moon">—</dd>
+          <dd id="fact-tide">—</dd>
+          <dd class="muted small">Brighter blue where sun and moon pull together on the oceans.</dd>
+          <dt><i style="background:var(--accent)"></i>Year <span class="muted">outer ring</span></dt>
+          <dd id="fact-year">—</dd>
+          <dd class="muted small">Each bar is the length of daylight here. The dotted circle is 12 hours; white ticks are the solstices and equinoxes.</dd>
+        </dl>
+      </div>
     </section>
 
     <section class="hotspots">
@@ -74,10 +96,13 @@
         Sun and moon positions are calculated in your browser from orbital formulas, so they work offline.
         Everything else is fetched live from free, open services. Times show local time at the listening point.
         The aurora band is an approximation from the global Kp index, not a forecast for your location.
+        Tide strength on the dial is estimated from the positions of the sun and moon; local coastlines shift the timing by a day or two.
       </p>
+      <p class="muted small">Keys: space plays or pauses the time-lapse · ← → step 10 minutes (hold shift for an hour) · L returns to live · M turns sound on or off.</p>
     </section>
   </main>
 
+  <div id="toast" class="toast" role="status" hidden></div>
   <script src="vendor/topojson-client.min.js"></script>
   <script type="module" src="js/main.js"></script>
 </body>

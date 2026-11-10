@@ -102,3 +102,53 @@ export function geomagneticLat(lat, lon) {
 
 // Rough equatorward edge of the auroral oval for a given Kp (geomagnetic degrees).
 export const auroraEdge = (kp) => 66.5 - 2.2 * kp;
+
+// ---------- Longer cycles (used by the cycle dial) ----------
+export const SYNODIC_MONTH = 29.530588 * DAY_MS; // new moon to new moon
+export const YEAR_MS = 365.2422 * DAY_MS;
+
+export const moonDistanceKm = (ms) => moonCoords(toDays(ms)).dist;
+
+// Hours of daylight on the day containing `ms` at this latitude (sun's upper edge
+// on the horizon, with standard refraction). 0 in polar night, 24 in midnight sun.
+export function dayLengthHours(ms, lat) {
+  const δ = sunCoords(toDays(ms)).dec;
+  const φ = lat * RAD;
+  const cosH = (Math.sin(-0.833 * RAD) - Math.sin(φ) * Math.sin(δ)) / (Math.cos(φ) * Math.cos(δ));
+  if (cosH >= 1) return 0;
+  if (cosH <= -1) return 24;
+  return (2 * Math.acos(cosH)) / RAD / 15;
+}
+
+// How strongly sun and moon pull together on the oceans, 0–1. Highest at new and
+// full moon (spring tides), lowest at the quarters (neap tides), and a little
+// stronger when the moon is close to Earth.
+export function tidalPull(ms) {
+  const { phase } = moonIllumination(ms);
+  const align = 0.5 + 0.5 * Math.cos(4 * Math.PI * phase);
+  const near = Math.pow(385001 / moonDistanceKm(ms), 3); // about 0.85–1.18
+  return Math.max(0, Math.min(1, (0.15 + 0.85 * align) * near / 1.18));
+}
+
+// The four turning points of the year after `ms`, in time order.
+export function seasonMarkers(ms) {
+  const out = [];
+  const dec = (t) => subSolar(t).lat;
+  const refine = (a, b, f) => { for (let i = 0; i < 20; i++) { const m = (a + b) / 2; if (f(a) * f(m) <= 0) b = m; else a = m; } return (a + b) / 2; };
+  const slope = (t) => dec(t + 3600000) - dec(t - 3600000);
+  for (let t = ms; t < ms + YEAR_MS + DAY_MS && out.length < 4; t += DAY_MS) {
+    const a = dec(t);
+    const b = dec(t + DAY_MS);
+    if (a * b <= 0) out.push({ t: refine(t, t + DAY_MS, dec), name: b > a ? 'March equinox' : 'September equinox' });
+    else if (slope(t) * slope(t + DAY_MS) <= 0) out.push({ t: refine(t, t + DAY_MS, slope), name: a > 0 ? 'June solstice' : 'December solstice' });
+  }
+  return out;
+}
+
+// Next time the moon reaches a phase (0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter).
+export function nextMoonPhase(ms, target) {
+  const gap = (t) => (((target - moonIllumination(t).phase) % 1) + 1) % 1; // phase still to go
+  let t = ms + gap(ms) * SYNODIC_MONTH;
+  for (let i = 0; i < 4; i++) { const g = gap(t); t += (g > 0.5 ? g - 1 : g) * SYNODIC_MONTH; }
+  return t;
+}

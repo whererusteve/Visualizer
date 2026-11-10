@@ -1,7 +1,7 @@
 // Stacked timeline: one lane per rhythm at the listening point, so peaks and troughs
 // can be compared by eye. Drag anywhere on it to scrub through time.
 import { sunAltitude, moonAltitude, moonIllumination } from './astro.js';
-import { sampleSeries } from './data.js';
+import { sampleSeries, solarWindAt } from './data.js';
 import { resonanceAt, RHYTHMS } from './resonance.js';
 
 const HOUR = 3600000;
@@ -33,8 +33,10 @@ export class Timeline {
     if (L.daynight.show) lanes.push('sun');
     if (L.moon.show) lanes.push('moon');
     if (L.tides.show) lanes.push('tide');
+    if (L.swell.show) lanes.push('swell');
     if (L.wind.show) lanes.push('wind');
     if (L.temp.show) lanes.push('temp');
+    if (L.solarwind.show) lanes.push('sw');
     if (L.aurora.show) lanes.push('kp');
     if (L.quakes.show) lanes.push('quakes');
     this.lanes = lanes;
@@ -123,6 +125,7 @@ export class Timeline {
         c.strokeStyle = stroke; c.lineWidth = 1.4; c.stroke();
         if (fill) { c.lineTo(this.x(ts[N]), y1); c.lineTo(this.x(ts[0]), y1); c.closePath(); c.fillStyle = fill; c.fill(); }
       };
+      const rightNote = (msg) => { c.fillStyle = col('--muted'); c.textAlign = 'right'; c.fillText(msg, W - 6, y0 + 2); c.textAlign = 'left'; };
       const noData = (msg) => { c.fillStyle = col('--muted'); c.textBaseline = 'middle'; c.fillText(msg, left + 8, (y0 + y1) / 2); c.textBaseline = 'top'; };
 
       if (lane === 'sun') {
@@ -135,19 +138,25 @@ export class Timeline {
       } else if (lane === 'moon') {
         plot(ts.map((t) => moonAltitude(t, lat, lon)), -90, 90, col('--moon'));
         const ill = moonIllumination(state.t);
-        c.fillStyle = col('--muted');
-        c.textBaseline = 'middle';
-        c.textAlign = 'right';
-        c.textBaseline = 'top';
-        c.fillText(`${Math.round(ill.fraction * 100)}% lit`, W - 6, y0 + 2);
-        c.textAlign = 'left';
-        c.textBaseline = 'top';
+        rightNote(`${Math.round(ill.fraction * 100)}% lit`);
       } else if (lane === 'tide') {
         const tide = state.data.localTide;
         if (!tide) return noData(state.status.tide === 'loading' ? 'loading…' : 'no sea nearby / unavailable');
         const v = ts.map((t) => sampleSeries(tide.times, tide.sea, t));
         const valid = tide.sea.filter((x) => x != null);
         plot(v, Math.min(...valid) - 0.05, Math.max(...valid) + 0.05, col('--tide'), 'rgba(90,190,255,0.15)');
+      } else if (lane === 'swell') {
+        const sea = state.data.localTide;
+        if (!sea?.swellH) return noData(state.status.tide === 'loading' ? 'loading…' : 'no sea nearby / unavailable');
+        const hi = Math.max(1, ...sea.swellH.filter((x) => x != null));
+        plot(ts.map((t) => sampleSeries(sea.times, sea.swellH, t)), 0, hi * 1.1, col('--swell'), 'rgba(75,224,224,0.14)');
+        rightNote(`up to ${hi.toFixed(1)} m`);
+      } else if (lane === 'sw') {
+        const sw = state.data.solarwind;
+        if (!sw) return noData(state.status.solarwind === 'loading' ? 'loading…' : 'unavailable');
+        const hi = Math.max(600, ...sw.map((r) => r.speed));
+        plot(ts.map((t) => solarWindAt(sw, t)?.speed ?? null), 250, hi + 20, col('--solar'));
+        rightNote('measured only · no forecast');
       } else if (lane === 'wind') {
         const d = state.data.local;
         if (!d) return noData(state.status.local === 'loading' ? 'loading…' : 'unavailable');
@@ -232,6 +241,17 @@ export class Timeline {
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
     c.drawImage(this.static, 0, 0);
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (!state.inWindow) {
+      // Outside the 5 days of measurements: dim the lanes and say why.
+      c.fillStyle = 'rgba(7,11,20,0.6)';
+      c.fillRect(0, 0, this.W, H);
+      c.fillStyle = '#e6ebf5';
+      c.font = '13px system-ui, sans-serif';
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText('Outside the 5 days of measurements — showing sun and moon only', this.W / 2, H / 2);
+      c.textAlign = 'left';
+      return;
+    }
     const x = this.x(state.t);
     c.strokeStyle = '#fff'; c.lineWidth = 2;
     c.beginPath(); c.moveTo(x, 16); c.lineTo(x, H); c.stroke();
@@ -241,5 +261,5 @@ export class Timeline {
 }
 
 const LANE_LABEL = {
-  reso: 'Resonance', sun: 'Sun', moon: 'Moon', tide: 'Tide', wind: 'Wind', temp: 'Temp', kp: 'Kp', quakes: 'Quakes',
+  reso: 'Resonance', sun: 'Sun', moon: 'Moon', tide: 'Tide', swell: 'Swell', sw: 'Solar wind', wind: 'Wind', temp: 'Temp', kp: 'Kp', quakes: 'Quakes',
 };

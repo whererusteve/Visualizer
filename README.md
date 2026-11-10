@@ -1,7 +1,8 @@
 # Earth Rhythms
 
 A web app that shows and plays the planet's rhythms from live open data: day and night, the moon,
-tides, wind, air temperature, earthquakes and geomagnetic activity (aurora). Each rhythm can be
+tides, ocean swell, wind, air temperature, earthquakes, the solar wind and geomagnetic activity
+(aurora). Each rhythm can be
 turned on or off for both the map and the sound, so you can watch and hear how they line up.
 
 ## How it works
@@ -10,6 +11,10 @@ turned on or off for both the map and the sound, so you can watch and hear how t
   27 tide stations around the world that swell and shrink with the water, and recent earthquakes.
 - **Timeline**: one lane per rhythm at your *listening point* across 5 days (2 past, 3 forecast).
   Drag it to move through time.
+- **Cycle dial**: three clocks nested inside each other for the listening point: one day, one moon
+  month and one year. Drag a ring to turn time at that ring's pace. Turning the moon or year ring
+  leaves the 5 days of measurements, so the map then shows only the computed sun and moon. That is
+  how you can watch the night shadow tilt through the seasons.
 - **Time-lapse**: plays the 5 days at up to 6 hours per second, so slow cycles become audible.
 - **Sound**: built with the browser's Web Audio API. Nothing is pre-recorded; every voice is
   shaped by the data in real time. All pitches use D major pentatonic so the layers don't clash.
@@ -19,10 +24,26 @@ turned on or off for both the map and the sound, so you can watch and hear how t
 | Day & night | Computed (sun position) | Bright chord by day, low drone at night |
 | Moon | Computed (moon position + phase) | High shimmer, louder when full and high |
 | Tides | Open-Meteo marine API (`sea_level_height_msl`) | Ocean wash swelling at high water |
+| Ocean swell | Open-Meteo marine API (swell height and period) | Waves surging at their true pace: an 11 s swell breaks every 11 s |
 | Wind | Open-Meteo forecast API | Moving air, louder/higher with speed, panned by direction |
 | Temperature | Open-Meteo forecast API | Timeline only |
-| Earthquakes | USGS, M2.5+ past 7 days | A bell per quake; bigger = deeper and longer |
+| Earthquakes | USGS, M2.5+ past 7 days | A bell per quake; bigger = deeper and longer. A low rumble when the waves of an M5.5+ quake reach you |
+| Solar wind | NOAA SWPC real-time solar wind (measured, no forecast) | A thin high stream: faster = higher, denser = louder |
 | Aurora / Kp | NOAA SWPC planetary Kp | Wavering tones during storms (Kp 3+) |
+
+### Seismic waves
+
+Every M5+ quake draws its wave front on the map as a ring that spreads at about 4 km per second,
+the speed of the surface waves. It takes roughly 80 minutes to reach the far side of the Earth. The
+10 min/sec time-lapse speed is the best one for watching this.
+
+### Sharing
+
+- **Share** makes a link that opens the app at the same place and moment
+  (`#lat=…&lon=…&place=…&t=…`).
+- **Record clip** saves a video of the map with its sound and a caption strip, up to 90 seconds.
+  It records in the browser; nothing is uploaded. Most browsers save `.webm`, Safari saves `.mp4`.
+- Keys: space plays or pauses, ← → step 10 minutes (shift for an hour), L goes live, M toggles sound.
 
 ### Resonance
 
@@ -82,6 +103,7 @@ js/data.js          one fetch function per data source
 js/astro.js         sun and moon maths
 js/map.js           the world map and its layers
 js/timeline.js      the stacked lanes underneath
+js/dial.js          the day / moon month / year dial
 js/resonance.js     finds peak moments and how closely they line up
 js/audio.js         the sound engine
 data/land-110m.json coastlines (Natural Earth via world-atlas, public domain)
@@ -91,6 +113,5 @@ vendor/             topojson-client (ISC licence)
 ## Ideas for later
 
 - Real tide-gauge readings (NOAA CO-OPS, Canada's CHS IWLS API) alongside the modelled tides
-- Ocean waves and swell period (already available in the marine API)
-- Solar wind speed from NOAA SWPC as a faster "space weather" rhythm
-- Record or export a time-lapse as audio
+- A longer window of tide data, so the spring and neap cycle shows in real measurements
+- A globe view

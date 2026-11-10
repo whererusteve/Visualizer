@@ -2,7 +2,7 @@
 //   Open-Meteo forecast API  – wind field + local weather   https://open-meteo.com
 //   Open-Meteo marine API    – sea level incl. tides         https://open-meteo.com/en/docs/marine-weather-api
 //   USGS earthquake feeds    – quakes M2.5+, past 7 days     https://earthquake.usgs.gov/earthquakes/feed/
-//   NOAA SWPC                – planetary Kp index            https://services.swpc.noaa.gov
+//   NOAA SWPC                – planetary Kp index, solar wind https://services.swpc.noaa.gov
 // Each fetch is cached briefly in localStorage so reloads don't hammer the free APIs.
 
 const PAST_DAYS = 2;
@@ -93,16 +93,26 @@ export async function fetchLocal(lat, lon) {
 // sea_level_height_msl is modelled sea level including tides. cell_selection=sea snaps
 // to the nearest ocean grid cell so coastal towns still get a value.
 export async function fetchLocalTide(lat, lon) {
-  const key = `er-tide-${lat.toFixed(2)},${lon.toFixed(2)}`;
+  const key = `er-sea-v2-${lat.toFixed(2)},${lon.toFixed(2)}`;
   return cached(key, 60, async () => {
     const r = await getJSON(
       'https://marine-api.open-meteo.com/v1/marine' +
-      `?latitude=${lat}&longitude=${lon}&hourly=sea_level_height_msl,wave_height&cell_selection=sea` +
+      `?latitude=${lat}&longitude=${lon}&cell_selection=sea` +
+      '&hourly=sea_level_height_msl,wave_height,wave_period,swell_wave_height,swell_wave_period' +
       `&past_days=${PAST_DAYS}&forecast_days=${FORECAST_DAYS}&timeformat=unixtime&timezone=GMT`
     );
     const sea = r.hourly.sea_level_height_msl;
     if (!sea || sea.every((x) => x == null)) return null;
-    return { times: r.hourly.time.map((t) => t * 1000), sea, wave: r.hourly.wave_height };
+    // Swell is the long, regular waves from distant storms. Sheltered water often has
+    // none, so fall back to the total wave height and period.
+    const has = (a) => a && a.some((x) => x != null);
+    const h = r.hourly;
+    const swell = has(h.swell_wave_height) && has(h.swell_wave_period);
+    return {
+      times: h.time.map((t) => t * 1000), sea,
+      swellH: swell ? h.swell_wave_height : h.wave_height,
+      swellP: swell ? h.swell_wave_period : h.wave_period,
+    };
   });
 }
 
@@ -192,6 +202,55 @@ export async function fetchKp() {
     const seen = new Set(a.map((r) => r.t));
     return [...a, ...b.filter((r) => !seen.has(r.t))].sort((x, y) => x.t - y.t);
   });
+}
+
+// ---------- Solar wind ----------
+// The stream of charged particles from the Sun, measured about 1.5 million km upstream
+// of Earth (DSCOVR / ACE spacecraft). It arrives 30–60 minutes before it shakes the
+// magnetic field, so it leads the Kp index. Measurements only: there is no forecast.
+function parseRows(json) {
+  if (!Array.isArray(json) || !json.length) return [];
+  if (Array.isArray(json[0])) {
+    const head = json[0].map((h) => String(h).toLowerCase());
+    return json.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+  }
+  return json.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toLowerCase(), v])));
+}
+
+export async function fetchSolarWind() {
+  return cached('er-solarwind-v1', 10, async () => {
+    const rows = parseRows(await getJSON('https://services.swpc.noaa.gov/products/solar-wind/plasma-3-day.json'));
+    // Average into 10-minute bins: plenty for a 5-day timeline, and small to cache.
+    const BIN = 600000;
+    const bins = new Map();
+    for (const r of rows) {
+      const tKey = Object.keys(r).find((k) => k.startsWith('time'));
+      const raw = String(r[tKey]);
+      const t = Date.parse(raw.replace(' ', 'T') + (/[zZ+]/.test(raw.slice(10)) ? '' : 'Z'));
+      const speed = parseFloat(r.speed ?? r.proton_speed);
+      const density = parseFloat(r.density ?? r.proton_density);
+      if (!Number.isFinite(t) || !Number.isFinite(speed) || speed <= 0) continue;
+      const k = Math.floor(t / BIN);
+      const b = bins.get(k) || { s: 0, d: 0, n: 0, nd: 0 };
+      b.s += speed; b.n++;
+      if (Number.isFinite(density)) { b.d += density; b.nd++; }
+      bins.set(k, b);
+    }
+    const out = [...bins.entries()].sort((a, b) => a[0] - b[0])
+      .map(([k, b]) => ({ t: (k + 0.5) * BIN, speed: Math.round(b.s / b.n), density: b.nd ? +(b.d / b.nd).toFixed(1) : null }));
+    if (!out.length) throw new Error('Solar wind feed unavailable');
+    return out;
+  });
+}
+
+// Latest measurement at or before ms. Null where there is no measurement within 30 min
+// (the future, or a gap in the spacecraft data).
+export function solarWindAt(sw, ms) {
+  if (!sw || !sw.length || ms < sw[0].t - 600000) return null;
+  let lo = 0;
+  let hi = sw.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (sw[mid].t <= ms) lo = mid; else hi = mid - 1; }
+  return ms - sw[lo].t > 1800000 ? null : sw[lo];
 }
 
 // ---------- helpers ----------

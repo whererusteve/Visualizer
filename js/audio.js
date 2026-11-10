@@ -63,6 +63,9 @@ export class Sonifier {
     comp.threshold.value = -18;
     comp.ratio.value = 4;
     comp.connect(ctx.destination);
+    // A second output that a recorder can listen to (used by "Record clip").
+    this.tap = ctx.createMediaStreamDestination();
+    comp.connect(this.tap);
     // `duck` briefly silences everything when switching between live and time-lapse.
     this.duck = ctx.createGain();
     this.duck.connect(comp);
@@ -142,17 +145,54 @@ export class Sonifier {
     this.tideFilter.frequency.value = 300;
     this.tideFilter.connect(this.tideGain);
     loop(brown, this.tideFilter);
-    // Wave-break pulse ~ every 9 s
-    const swell = ctx.createOscillator();
-    swell.frequency.value = 0.11;
-    const swellDepth = ctx.createGain();
-    swellDepth.gain.value = 220;
-    swell.connect(swellDepth).connect(this.tideFilter.frequency);
-    swell.start();
     this.tideSub = ctx.createGain();
     this.tideSub.gain.value = 0;
     this.tideSub.connect(this.tideGain);
     this.tideSubOsc = osc('sine', 55, this.tideSub);
+
+    // --- Swell: waves arriving on the shore at their true pace. A sawtooth turned
+    // upside down jumps up and then falls away slowly, like a wave breaking and
+    // drawing back. Its rate is 1 / swell period, so an 11-second swell surges
+    // every 11 seconds.
+    this.swellGain = voiceOut(0.5);
+    const swellAmp = ctx.createGain();
+    swellAmp.gain.value = 0.35;
+    swellAmp.connect(this.swellGain);
+    this.swellFilter = ctx.createBiquadFilter();
+    this.swellFilter.type = 'bandpass';
+    this.swellFilter.Q.value = 0.6;
+    this.swellFilter.frequency.value = 700;
+    this.swellFilter.connect(swellAmp);
+    loop(white, this.swellFilter);
+    this.swellLfo = ctx.createOscillator();
+    this.swellLfo.type = 'sawtooth';
+    this.swellLfo.frequency.value = 0.1;
+    const swellShape = ctx.createGain();
+    swellShape.gain.value = -0.35;
+    const swellSoft = ctx.createBiquadFilter();
+    swellSoft.type = 'lowpass';
+    swellSoft.frequency.value = 1.5;
+    this.swellLfo.connect(swellShape).connect(swellSoft).connect(swellAmp.gain);
+    this.swellLfo.start();
+
+    // --- Solar wind: a thin, high stream of air. Faster wind = higher pitch,
+    // denser wind = louder. It drifts slowly from one ear to the other.
+    this.solarGain = voiceOut(0.6);
+    const solarPan = ctx.createStereoPanner();
+    solarPan.connect(this.solarGain);
+    this.solarFilter = ctx.createBiquadFilter();
+    this.solarFilter.type = 'bandpass';
+    this.solarFilter.Q.value = 7;
+    this.solarFilter.frequency.value = 3000;
+    this.solarFilter.connect(solarPan);
+    loop(white, this.solarFilter);
+    const drift = ctx.createOscillator();
+    drift.frequency.value = 0.04;
+    const driftDepth = ctx.createGain();
+    driftDepth.gain.value = 0.6;
+    drift.connect(driftDepth).connect(solarPan.pan);
+    drift.start();
+    this.brown = brown;
 
     // --- Moon: a high glassy shimmer, louder the fuller and higher the moon.
     this.moonGain = voiceOut(0.9);
@@ -280,6 +320,22 @@ export class Sonifier {
       this.tideSubOsc.frequency.setTargetAtTime(s.tideRising ? 55 : 49, now, 2);
     } else this.tideGain.gain.setTargetAtTime(0, now, tc);
 
+    // Swell: level follows wave height, surge rate follows the real period
+    if (s.swellH != null && s.swellP && on('swell')) {
+      const lvl = Math.pow(clamp(s.swellH / 3), 0.7);
+      this.swellGain.gain.setTargetAtTime(0.03 + 0.3 * lvl, now, tc);
+      this.swellLfo.frequency.setTargetAtTime(1 / clamp(s.swellP, 3, 25), now, 1);
+      this.swellFilter.frequency.setTargetAtTime(900 - 28 * clamp(s.swellP, 3, 20), now, 1);
+    } else this.swellGain.gain.setTargetAtTime(0, now, tc);
+
+    // Solar wind: 300 km/s is slow, 700+ is a fast stream
+    if (s.solar && on('solarwind')) {
+      const sp = clamp((s.solar.speed - 280) / 520);
+      const dens = clamp((s.solar.density ?? 5) / 20);
+      this.solarGain.gain.setTargetAtTime(0.015 + 0.05 * sp + 0.05 * dens, now, tc);
+      this.solarFilter.frequency.setTargetAtTime(1800 + 5200 * sp, now, tc);
+    } else this.solarGain.gain.setTargetAtTime(0, now, tc);
+
     // Moon
     const moonUp = smooth(-4, 10, s.moonAlt);
     this.moonGain.gain.setTargetAtTime(on('moon') ? 0.012 * (0.15 + s.moonFraction) * (0.25 + 0.75 * moonUp) : 0, now, tc);
@@ -330,5 +386,34 @@ export class Sonifier {
       o.start(now);
       o.stop(now + dur + 0.1);
     });
+  }
+
+  // A low rumble when the waves from a large, distant quake reach the listening
+  // point. `strength` 0–1 already accounts for magnitude and distance.
+  rumble(strength) {
+    if (!this.ctx || !this.running || strength <= 0.02) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    if (this.snapUntil && now < this.snapUntil) return;
+    const dur = 3 + 5 * strength;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.25 + 0.9 * strength, now + 0.6);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    g.connect(this.bellBus);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 90;
+    lp.connect(g);
+    const n = ctx.createBufferSource();
+    n.buffer = this.brown; n.loop = true;
+    n.connect(lp); n.start(now); n.stop(now + dur + 0.1);
+    const o = ctx.createOscillator();
+    o.frequency.setValueAtTime(48, now);
+    o.frequency.exponentialRampToValueAtTime(30, now + dur);
+    const og = ctx.createGain();
+    og.gain.value = 0.5;
+    o.connect(og).connect(g);
+    o.start(now); o.stop(now + dur + 0.1);
   }
 }

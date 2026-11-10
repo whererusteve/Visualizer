@@ -1,12 +1,16 @@
-import { EarthMap } from './map.js';
+import { EarthMap, SEISMIC_KM_S } from './map.js';
+import { CycleDial } from './dial.js';
 import { Timeline } from './timeline.js';
 import { Sonifier } from './audio.js';
-import { sunAltitude, moonAltitude, moonIllumination, moonPhaseName } from './astro.js';
 import {
-  fetchWindField, fetchLocal, fetchLocalTide, fetchTideStations, fetchQuakes, fetchKp,
-  sampleSeries, kpAt,
+  sunAltitude, moonAltitude, moonIllumination, moonPhaseName, subSolar,
+  dayLengthHours, seasonMarkers, nextMoonPhase, moonDistanceKm,
+} from './astro.js';
+import {
+  fetchWindField, fetchLocal, fetchLocalTide, fetchTideStations, fetchQuakes, fetchKp, fetchSolarWind,
+  sampleSeries, kpAt, solarWindAt,
 } from './data.js';
-import { computeResonance, computeHotspots, resonanceAt, RHYTHMS } from './resonance.js';
+import { computeResonance, computeHotspots, resonanceAt, distanceKm, RHYTHMS } from './resonance.js';
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
@@ -22,12 +26,16 @@ const LAYERS = [
     hear: 'A high glassy shimmer — louder the fuller the moon and the higher it rides.' },
   { id: 'tides', name: 'Tides', color: 'var(--tide)', sound: true,
     hear: 'A deep ocean wash that swells at high water and thins out at low water.' },
+  { id: 'swell', name: 'Ocean swell', color: 'var(--swell)', sound: true,
+    hear: 'Waves surging in at their true pace: an 11-second swell breaks every 11 seconds. Bigger waves are louder.' },
   { id: 'wind', name: 'Wind', color: 'var(--wind)', sound: true,
     hear: 'Moving air: stronger wind is louder and higher, panned the way it blows.' },
   { id: 'temp', name: 'Air temperature', color: 'var(--temp)', sound: false,
     hear: 'Timeline only — watch it lag a few hours behind the sun.' },
   { id: 'quakes', name: 'Earthquakes (M2.5+)', color: 'var(--quake)', sound: true,
-    hear: 'A struck bell for each quake as the playhead passes it. Bigger = deeper and longer.' },
+    hear: 'A struck bell for each quake as the playhead passes it. Bigger = deeper and longer. M5+ quakes send a ring across the map at the speed of their waves, with a low rumble when it reaches you.' },
+  { id: 'solarwind', name: 'Solar wind', color: 'var(--solar)', sound: true,
+    hear: 'A thin, high stream of air from the Sun. Faster wind is higher, denser wind is louder. It often rises before the aurora does.' },
   { id: 'aurora', name: 'Aurora / Kp', color: 'var(--aurora)', sound: true,
     hear: 'Wavering, chorused tones that only appear during geomagnetic storms (Kp 3+).' },
 ];
@@ -35,9 +43,10 @@ const LAYERS = [
 const SOURCES = {
   wind: ['Global wind field', 'Open-Meteo forecast API', 'https://open-meteo.com/'],
   local: ['Local wind & temperature', 'Open-Meteo forecast API', 'https://open-meteo.com/'],
-  tide: ['Local sea level (tides)', 'Open-Meteo marine API', 'https://open-meteo.com/en/docs/marine-weather-api'],
+  tide: ['Local sea level & swell', 'Open-Meteo marine API', 'https://open-meteo.com/en/docs/marine-weather-api'],
   tides: ['World tide stations', 'Open-Meteo marine API', 'https://open-meteo.com/en/docs/marine-weather-api'],
   quakes: ['Earthquakes, past 7 days', 'USGS Earthquake Hazards Program', 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php'],
+  solarwind: ['Solar wind speed & density', 'NOAA Space Weather Prediction Center', 'https://www.swpc.noaa.gov/products/real-time-solar-wind'],
   kp: ['Planetary Kp index', 'NOAA Space Weather Prediction Center', 'https://www.swpc.noaa.gov/products/planetary-k-index'],
 };
 
@@ -45,19 +54,28 @@ const SOURCES = {
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem('er-prefs') || '{}'); } catch { return {}; } };
 const prefs = loadPrefs();
 const now = Date.now();
+// A shared link carries a place and (optionally) a moment in the part of the
+// address after the #, e.g. #lat=45.1&lon=-65.5&place=Bay+of+Fundy&t=2026-11-10T14:30Z
+const link = new URLSearchParams(location.hash.slice(1));
+const linkLoc = Number.isFinite(parseFloat(link.get('lat'))) && Number.isFinite(parseFloat(link.get('lon')))
+  ? { lat: Math.max(-89, Math.min(89, parseFloat(link.get('lat')))), lon: parseFloat(link.get('lon')), name: (link.get('place') || 'Shared place').slice(0, 60) }
+  : null;
+const linkT = Date.parse(link.get('t') || '');
+const SPEEDS = [600, 3600, 10800, 21600];
 const state = {
-  t: now,
-  mode: 'live', // 'live' | 'play' | 'paused'
-  speed: 3600,
+  t: Number.isFinite(linkT) ? linkT : now,
+  mode: Number.isFinite(linkT) ? 'paused' : 'live', // 'live' | 'play' | 'paused'
+  speed: SPEEDS.includes(+link.get('speed')) ? +link.get('speed') : 3600,
+  inWindow: true,
   t0: now - 2 * DAY,
   t1: now + 3 * DAY,
-  loc: prefs.loc || { lat: 49.375, lon: -123.275, name: 'Horseshoe Bay, BC' },
+  loc: linkLoc || prefs.loc || { lat: 49.375, lon: -123.275, name: 'Horseshoe Bay, BC' },
   utcOffset: 0,
   layers: Object.fromEntries(LAYERS.map((l) => [l.id, {
     show: prefs.layers?.[l.id]?.show ?? true,
     sound: l.sound ? (prefs.layers?.[l.id]?.sound ?? true) : false,
   }])),
-  data: { wind: null, local: null, localTide: null, tides: null, quakes: null, kp: null },
+  data: { wind: null, local: null, localTide: null, tides: null, quakes: null, kp: null, solarwind: null },
   status: Object.fromEntries(Object.keys(SOURCES).map((k) => [k, 'loading'])),
   kpNow: null,
 };
@@ -68,6 +86,7 @@ const $ = (id) => document.getElementById(id);
 const audio = new Sonifier();
 let map;
 let timeline;
+let dial;
 
 // ---------- UI: layers ----------
 function buildLayerList() {
@@ -147,6 +166,7 @@ function loadAll() {
   load('wind', fetchWindField);
   load('tides', fetchTideStations);
   load('kp', fetchKp);
+  load('solarwind', fetchSolarWind);
   loadQuakes();
   loadLocal();
 }
@@ -228,12 +248,123 @@ function setupTransport() {
   $('live').addEventListener('click', () => setMode('live'));
   $('play').addEventListener('click', () => setMode(state.mode === 'play' ? 'paused' : 'play'));
   $('speed').addEventListener('change', (e) => { state.speed = +e.target.value; });
-  $('listen').addEventListener('click', async () => {
-    const btn = $('listen');
-    if (audio.running) { audio.stop(); btn.textContent = '▶ Listen'; btn.setAttribute('aria-pressed', 'false'); }
-    else { await audio.start(); btn.textContent = '■ Stop sound'; btn.setAttribute('aria-pressed', 'true'); }
-  });
+  $('listen').addEventListener('click', () => setListening(!audio.running));
+  $('share').addEventListener('click', share);
+  $('record').addEventListener('click', () => (rec ? stopRecording() : startRecording()));
+  $('speed').value = String(state.speed);
+  setMode(state.mode);
   $('volume').addEventListener('input', (e) => audio.setVolume(+e.target.value));
+}
+
+async function setListening(on) {
+  const btn = $('listen');
+  if (on) await audio.start(); else audio.stop();
+  btn.textContent = on ? '■ Stop sound' : '▶ Listen';
+  btn.setAttribute('aria-pressed', String(on));
+}
+
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.hidden = true; }, 3500);
+}
+
+// ---------- Share a moment ----------
+// Builds a link that opens the app at this place and (unless live) this moment.
+function shareLink() {
+  const q = new URLSearchParams({ lat: state.loc.lat, lon: state.loc.lon, place: state.loc.name });
+  if (state.mode !== 'live') {
+    q.set('t', new Date(Math.round(state.t / 60000) * 60000).toISOString().replace(':00.000Z', 'Z'));
+    q.set('speed', state.speed);
+  }
+  return `${location.origin}${location.pathname}#${q}`;
+}
+
+function momentTitle() {
+  const rn = state.resoNow;
+  const what = rn && rn.R > 0.35 && rn.aligned.length >= 2 ? `${rn.aligned.slice(0, 3).map((e) => e.label).join(' + ')} at ` : '';
+  return `${what}${state.loc.name}`;
+}
+
+async function share() {
+  const url = shareLink();
+  const title = `Earth Rhythms: ${momentTitle()}`;
+  try {
+    if (navigator.share) { await navigator.share({ title, url }); return; }
+    await navigator.clipboard.writeText(url);
+    toast('Link copied. It opens the app at this place and moment.');
+  } catch (e) {
+    if (e?.name !== 'AbortError') prompt('Copy this link:', url);
+  }
+}
+
+// ---------- Record a clip ----------
+// Films the map with a caption strip and records the sound alongside it, then
+// saves the result as a video file. Everything happens in the browser.
+let rec = null;
+const REC_MAX_MS = 90000;
+async function startRecording() {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { toast('This browser can’t record clips.'); return; }
+  if (!audio.running) await setListening(true);
+  const cv = document.createElement('canvas');
+  cv.width = 1280; cv.height = 720;
+  const stream = cv.captureStream(30);
+  audio.tap.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
+  const mime = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+    .find((m) => MediaRecorder.isTypeSupported(m));
+  let recorder;
+  try { recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6e6 }); } catch { toast('This browser can’t record clips.'); return; }
+  const chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => {
+    const blob = new Blob(chunks, { type: recorder.mimeType });
+    const a = document.createElement('a');
+    const slug = state.loc.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'clip';
+    a.href = URL.createObjectURL(blob);
+    a.download = `earth-rhythms-${slug}.${recorder.mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast('Clip saved to your downloads.');
+  };
+  recorder.start(1000);
+  rec = { recorder, cv, c: cv.getContext('2d'), started: performance.now() };
+  $('record').classList.add('rec');
+}
+
+function stopRecording() {
+  if (!rec) return;
+  rec.recorder.stop();
+  rec = null;
+  const b = $('record');
+  b.classList.remove('rec');
+  b.textContent = '⏺ Record clip';
+}
+
+function drawRecordingFrame(nowPerf) {
+  const { c, cv, started } = rec;
+  const el = nowPerf - started;
+  if (el > REC_MAX_MS) { stopRecording(); return; }
+  c.fillStyle = '#070b14';
+  c.fillRect(0, 0, cv.width, cv.height);
+  c.drawImage($('map'), 0, 0, 1280, 640);
+  c.textBaseline = 'middle';
+  c.fillStyle = '#e6ebf5';
+  c.font = '600 26px system-ui, sans-serif';
+  c.textAlign = 'left';
+  c.fillText(momentTitle(), 24, 668);
+  c.fillStyle = '#8b97ad';
+  c.font = '20px system-ui, sans-serif';
+  c.fillText(`${$('time-local').textContent} · ${$('time-utc').textContent}`, 24, 698);
+  c.textAlign = 'right';
+  c.fillStyle = '#7fd1c7';
+  c.font = '600 22px system-ui, sans-serif';
+  c.fillText('Earth Rhythms', 1256, 680);
+  const s = Math.floor(el / 1000);
+  const label = `■ Stop (${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')})`;
+  const b = $('record');
+  if (b.textContent !== label) b.textContent = label;
 }
 
 function scrub(t, jump) {
@@ -350,6 +481,23 @@ function checkQuakeCrossings() {
   const crossed = qs.filter((q) => q.t > from && q.t <= to);
   // Keep it musical: at most 4 bells per frame, the biggest ones.
   crossed.sort((a, b) => b.mag - a.mag).slice(0, 4).forEach(triggerQuake);
+  // Waves from large quakes reaching the listening point
+  for (const a of state.arrivals || []) {
+    if (a.t > from && a.t <= to && state.layers.quakes.show) {
+      map.markArrival(a.strength);
+      if (state.layers.quakes.sound) audio.rumble(a.strength);
+    }
+  }
+}
+
+// When the surface waves of each M5.5+ quake reach the listening point. Strength
+// falls with distance: a quake on the far side of the world arrives as a murmur.
+function computeArrivals() {
+  const { lat, lon } = state.loc;
+  return (state.data.quakes || []).filter((q) => q.mag >= 5.5).map((q) => {
+    const km = distanceKm(lat, lon, q.lat, q.lon);
+    return { t: q.t + (km / SEISMIC_KM_S) * 1000, strength: Math.min(1, (q.mag - 5) / 3) * (1 - 0.7 * km / 20015) };
+  });
 }
 
 // ---------- Readouts ----------
@@ -363,20 +511,23 @@ function sample() {
     moonAlt: moonAltitude(t, lat, lon),
     moonFraction: ill.fraction,
     moonPhase: ill.phase,
-    kp: kpAt(state.data.kp, t),
+    kp: state.kpNow,
+    solar: state.inWindow ? solarWindAt(state.data.solarwind, t) : null,
     sound: Object.fromEntries(LAYERS.map((l) => [l.id, state.layers[l.id].sound])),
     speed: state.mode === 'play' ? state.speed : 1,
     reso: state.resoNow,
   };
-  const d = state.data.local;
+  const d = state.inWindow ? state.data.local : null;
   if (d) {
     out.windSpeed = sampleSeries(d.times, d.wind, t);
     out.windDir = sampleSeries(d.times, d.windDir, t);
     out.gust = sampleSeries(d.times, d.gust, t);
     out.temp = sampleSeries(d.times, d.temp, t);
   }
-  const tide = state.data.localTide;
+  const tide = state.inWindow ? state.data.localTide : null;
   if (tide) {
+    out.swellH = tide.swellH ? sampleSeries(tide.times, tide.swellH, t) : null;
+    out.swellP = tide.swellP ? sampleSeries(tide.times, tide.swellP, t) : null;
     const h = sampleSeries(tide.times, tide.sea, t);
     const valid = tide.sea.filter((x) => x != null);
     const lo = Math.min(...valid);
@@ -393,11 +544,15 @@ function updateReadouts(s) {
   const set = (id, txt) => { const el = $(`val-${id}`); if (el.textContent !== txt) el.textContent = txt; };
   set('daynight', `${sunWord} · sun ${s.sunAlt.toFixed(0)}°`);
   set('moon', `${moonPhaseName(s.moonPhase)} · ${Math.round(s.moonFraction * 100)}% · ${s.moonAlt > 0 ? 'up' : 'set'} ${s.moonAlt.toFixed(0)}°`);
-  set('tides', s.tide != null ? `${s.tide.toFixed(2)} m · ${s.tideRising ? 'rising ↑' : 'falling ↓'}` : state.status.tide === 'loading' ? 'loading…' : 'no local tide');
-  set('wind', s.windSpeed != null ? `${(s.windSpeed * 3.6).toFixed(0)} km/h from ${compass(s.windDir)} · gusts ${(s.gust * 3.6).toFixed(0)}` : '—');
-  set('temp', s.temp != null ? `${s.temp.toFixed(1)} °C` : '—');
+  const none = state.inWindow ? '—' : 'no measurements for this date';
+  set('swell', s.swellH != null && s.swellP ? `${s.swellH.toFixed(1)} m · a wave every ${s.swellP.toFixed(0)} s` : state.status.tide === 'loading' ? 'loading…' : state.inWindow ? 'no swell here' : none);
+  set('solarwind', s.solar ? `${s.solar.speed} km/s${s.solar.density != null ? ` · ${s.solar.density} particles/cm³` : ''} · ${s.solar.speed >= 600 ? 'fast stream' : s.solar.speed >= 450 ? 'brisk' : 'calm'}` : state.status.solarwind === 'loading' ? 'loading…' : state.t > Date.now() ? 'not measured yet (no forecast)' : none);
+  set('tides', !state.inWindow ? none : s.tide != null ? `${s.tide.toFixed(2)} m · ${s.tideRising ? 'rising ↑' : 'falling ↓'}` : state.status.tide === 'loading' ? 'loading…' : 'no local tide');
+  set('wind', s.windSpeed != null ? `${(s.windSpeed * 3.6).toFixed(0)} km/h from ${compass(s.windDir)} · gusts ${(s.gust * 3.6).toFixed(0)}` : none);
+  set('temp', s.temp != null ? `${s.temp.toFixed(1)} °C` : none);
   const qs = state.data.quakes;
-  if (qs) {
+  if (!state.inWindow) set('quakes', none);
+  else if (qs) {
     const recent = qs.filter((q) => q.t <= state.t && state.t - q.t < DAY);
     const big = recent.reduce((m, q) => (q.mag > (m?.mag ?? 0) ? q : m), null);
     set('quakes', `${recent.length} in past 24 h${big ? ` · largest M${big.mag.toFixed(1)}` : ''}`);
@@ -409,18 +564,67 @@ function updateReadouts(s) {
     const next = state.reso?.moments.find((m) => m.t > state.t);
     set('resonance', next
       ? `Next: ${new Date(next.t + state.utcOffset * 1000).toLocaleString(undefined, { timeZone: 'UTC', weekday: 'short', hour: '2-digit', minute: '2-digit' })} · ${next.events.map((e) => e.label).join(' + ')}`
-      : 'No alignments in view');
+      : state.inWindow ? 'No alignments in view' : none);
   }
-  set('aurora', s.kp != null ? `Kp ${s.kp.toFixed(1)} · ${s.kp >= 5 ? 'storm' : s.kp >= 4 ? 'active' : 'quiet'}` : '—');
+  set('aurora', s.kp != null ? `Kp ${s.kp.toFixed(1)} · ${s.kp >= 5 ? 'storm' : s.kp >= 4 ? 'active' : 'quiet'}` : none);
 
   const fmt = (ms, opts) => new Date(ms).toLocaleString(undefined, { timeZone: 'UTC', ...opts });
-  const local = fmt(state.t + state.utcOffset * 1000, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const local = fmt(state.t + state.utcOffset * 1000, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(state.inWindow ? {} : { year: 'numeric' }) });
   const utc = fmt(state.t, { hour: '2-digit', minute: '2-digit', hour12: false });
   const tl = $('time-local');
   if (tl.textContent !== local) tl.textContent = local;
   const tu = $('time-utc');
   const u = `${utc} UTC`;
   if (tu.textContent !== u) tu.textContent = u;
+}
+
+// ---------- Cycle facts (beside the dial) ----------
+// Plain numbers for the three cycles. Worked out from astronomy alone, so they
+// are available for any date.
+const hm = (hours) => { const m = Math.round(hours * 60); return `${Math.floor(m / 60)} h ${m % 60} min`; };
+const inDays = (ms) => { const d = ms / DAY; return d < 1 ? `in ${Math.max(1, Math.round(d * 24))} h` : `in ${Math.round(d)} day${Math.round(d) === 1 ? '' : 's'}`; };
+const dateWord = (ms) => new Date(ms + state.utcOffset * 1000).toLocaleDateString(undefined, { timeZone: 'UTC', day: 'numeric', month: 'short' });
+let factsKey = '';
+function updateCycleFacts() {
+  const t = state.t;
+  const { lat } = state.loc;
+  const key = `${Math.floor(t / 600000)}|${lat}|${state.loc.lon}`;
+  if (key === factsKey) return;
+  factsKey = key;
+  const len = dayLengthHours(t, lat);
+  const diffS = Math.round((len - dayLengthHours(t - DAY, lat)) * 3600);
+  const change = Math.abs(diffS) < 2 ? 'same as yesterday'
+    : `${Math.floor(Math.abs(diffS) / 60)} min ${Math.abs(diffS) % 60} s ${diffS > 0 ? 'longer' : 'shorter'} than yesterday`;
+  $('fact-day').textContent = len >= 24 ? 'The sun doesn’t set today' : len <= 0 ? 'The sun doesn’t rise today' : `${hm(len)} of daylight · ${change}`;
+
+  const ill = moonIllumination(t);
+  const full = nextMoonPhase(t, 0.5);
+  const newM = nextMoonPhase(t, 0);
+  const [nextName, nextT] = full < newM ? ['Full moon', full] : ['New moon', newM];
+  const q1 = nextMoonPhase(t, 0.25);
+  const q3 = nextMoonPhase(t, 0.75);
+  $('fact-moon').textContent = `${moonPhaseName(ill.phase)}, ${Math.round(ill.fraction * 100)}% lit · ${nextName.toLowerCase()} ${inDays(nextT - t)} · ${(Math.round(moonDistanceKm(t) / 1000) * 1000).toLocaleString()} km away`;
+  // Within a day and a half of new or full moon the springs are happening now.
+  const sinceSyzygy = (((ill.phase + 0.25) % 0.5) - 0.25) * 29.53; // days from the nearest new/full moon
+  const springs = Math.abs(sinceSyzygy) < 1.5 ? 'Strongest tides (springs) about now' : `Strongest tides (springs) around ${dateWord(nextT)}`;
+  $('fact-tide').textContent = `${springs} · gentlest (neaps) around ${dateWord(Math.min(q1, q3))}`;
+
+  const season = seasonMarkers(t)[0];
+  const sun = subSolar(t).lat;
+  $('fact-year').textContent = `${season.name} ${inDays(season.t - t)} · sun overhead at ${Math.abs(sun).toFixed(1)}° ${sun >= 0 ? 'N' : 'S'}`;
+}
+
+// ---------- Keyboard ----------
+function setupKeys() {
+  document.addEventListener('keydown', (e) => {
+    if (e.target.closest('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+    const step = (e.shiftKey ? 60 : 10) * 60000;
+    if (e.key === ' ') { e.preventDefault(); setMode(state.mode === 'play' ? 'paused' : 'play'); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); scrub(state.t - step, true); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); scrub(state.t + step, true); }
+    else if (e.key === 'l' || e.key === 'L') setMode('live');
+    else if (e.key === 'm' || e.key === 'M') setListening(!audio.running);
+  });
 }
 
 // ---------- Tooltip (hover a tide station or quake) ----------
@@ -438,6 +642,7 @@ function setupTooltip(canvas) {
       const d = Math.hypot(px - x, py - y);
       if (d < bestD) { bestD = d; best = html; }
     };
+    if (!state.inWindow) { tip.hidden = true; return; }
     if (state.layers.tides.show) for (const s of state.data.tides || []) {
       const h = sampleSeries(s.times, s.sea, state.t);
       if (h != null) consider(s.lat, s.lon, `<b>${s.name}</b><br>Sea level ${h.toFixed(2)} m · range ${(s.max - s.min).toFixed(1)} m`);
@@ -460,12 +665,16 @@ function frame(nowPerf) {
   if (state.mode === 'live') state.t = Date.now();
   else if (state.mode === 'play') {
     state.t += (dt / 1000) * state.speed * 1000;
-    if (state.t > state.t1) { state.t = state.t0; lastT = state.t; audio.transition(); }
+    if (state.t > state.t1 || state.t < state.t0) { state.t = state.t0; lastT = state.t; audio.transition(); }
   }
-  state.kpNow = kpAt(state.data.kp, state.t);
+  // Measurements only cover the 5-day window. Outside it (reached by turning the
+  // moon or year ring of the dial) only the computed sun and moon are shown.
+  state.inWindow = state.t >= state.t0 && state.t <= state.t1;
+  state.kpNow = state.inWindow ? kpAt(state.data.kp, state.t) : null;
   if (resoDirty) {
     state.reso = computeResonance(state);
     state.hotspots = computeHotspots(state);
+    state.arrivals = computeArrivals();
     resoDirty = false;
     timeline.dirty = true;
   }
@@ -474,9 +683,12 @@ function frame(nowPerf) {
   map.setWindTime(state.data.wind, state.t);
   map.draw(state, dt);
   timeline.draw(state);
+  dial.draw(state);
+  if (rec) drawRecordingFrame(nowPerf);
   if (nowPerf - lastReadout > 150) {
     const s = sample();
     updateReadouts(s);
+    updateCycleFacts();
     state.hotNow = (state.hotspots || []).map((h) => ({ h, R: resonanceAt(h.events, state.t).R }));
     renderHotspots();
     lastReadout = nowPerf;
@@ -494,6 +706,9 @@ async function boot() {
   timeline = new Timeline($('timeline'), scrub);
   timeline.t0 = state.t0;
   timeline.t1 = state.t1;
+  dial = new CycleDial($('dial'), scrub);
+  dial.getTime = () => state.t;
+  dial.off = state.utcOffset * 1000;
   buildLayerList();
   timeline.layout(state);
   updatePlace();
@@ -501,6 +716,7 @@ async function boot() {
   setupSearch();
   setupTransport();
   setupTooltip($('map'));
+  setupKeys();
 
   $('map').addEventListener('click', (e) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -515,12 +731,13 @@ async function boot() {
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { map.resize(); timeline.layout(state); }, 150);
+    resizeTimer = setTimeout(() => { map.resize(); timeline.layout(state); dial.resize(); }, 150);
   });
 
   loadAll();
   // Keep live data fresh
   setInterval(loadQuakes, 5 * 60000);
+  setInterval(() => load('solarwind', fetchSolarWind), 10 * 60000);
   setInterval(() => { load('kp', fetchKp); load('wind', fetchWindField); }, 30 * 60000);
   // Slide the 5-day window forward once an hour
   setInterval(() => {

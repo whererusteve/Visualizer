@@ -246,7 +246,7 @@ export class EarthMap {
     this.blitCentered(this.base);
 
     // Tide stations (under the night shade so they glow softly on the dark side)
-    if (L.tides.show && state.data.tides) {
+    if (L.tides.show && state.inWindow && state.data.tides) {
       for (const s of state.data.tides) {
         const h = sampleSeries(s.times, s.sea, state.t);
         if (h == null) continue;
@@ -266,7 +266,7 @@ export class EarthMap {
       this.blitCentered(this.shade);
     }
 
-    if (L.wind.show) {
+    if (L.wind.show && state.inWindow) {
       this.drawWind(dt);
       c.setTransform(1, 0, 0, 1, 0, 0);
       c.drawImage(this.trails, 0, 0);
@@ -274,8 +274,9 @@ export class EarthMap {
     }
 
     // Earthquakes in the 24 h before the playhead, fading with age
-    if (L.quakes.show && state.data.quakes) {
+    if (L.quakes.show && state.inWindow && state.data.quakes) {
       const DAY = 86400000;
+      this.drawWavefronts(state);
       for (const q of state.data.quakes) {
         const age = state.t - q.t;
         if (age < 0 || age > DAY) continue;
@@ -316,6 +317,14 @@ export class EarthMap {
     // Listening point
     const [lx, ly] = this.project(state.loc.lat, state.loc.lon);
     c.strokeStyle = '#fff'; c.lineWidth = 1.5;
+    // A brief pulse when seismic waves from a large quake arrive here
+    if (this.arrival && performance.now() - this.arrival.born < 2500) {
+      const k = (performance.now() - this.arrival.born) / 2500;
+      c.strokeStyle = `rgba(255,122,92,${(1 - k) * (0.4 + 0.6 * this.arrival.strength)})`;
+      c.lineWidth = 2;
+      c.beginPath(); c.arc(lx, ly, 6 + k * 30 * this.ui, 0, Math.PI * 2); c.stroke();
+      c.strokeStyle = '#fff'; c.lineWidth = 1.5;
+    }
     c.beginPath(); c.arc(lx, ly, 6, 0, Math.PI * 2); c.stroke();
     c.beginPath(); c.moveTo(lx - 11, ly); c.lineTo(lx - 7, ly); c.moveTo(lx + 7, ly); c.lineTo(lx + 11, ly);
     c.moveTo(lx, ly - 11); c.lineTo(lx, ly - 7); c.moveTo(lx, ly + 7); c.lineTo(lx, ly + 11); c.stroke();
@@ -395,6 +404,47 @@ EarthMap.prototype.drawResonance = function drawResonance(state) {
     c.fillText(label, x, ty);
   }
   c.restore();
+};
+
+// Seismic waves. A large quake makes the whole planet ring: surface waves spread
+// from the epicentre at about 4 km per second and take roughly 80 minutes to reach
+// the far side of the Earth. Each M5+ quake draws its wave front as an expanding
+// ring (a circle on the globe, so it looks stretched on this flat map).
+export const SEISMIC_KM_S = 4;
+const EARTH_KM = 6371;
+EarthMap.prototype.drawWavefronts = function drawWavefronts(state) {
+  const c = this.ctx;
+  const R = Math.PI / 180;
+  c.save();
+  for (const q of state.data.quakes) {
+    if (q.mag < 5) continue;
+    const age = (state.t - q.t) / 1000;
+    if (age < 0) continue;
+    const ang = (age * SEISMIC_KM_S) / EARTH_KM; // angle travelled around the globe, radians
+    if (ang >= Math.PI) continue;
+    const strength = Math.min(1, (q.mag - 4.5) / 3);
+    const sinA = Math.sin(ang);
+    const cosA = Math.cos(ang);
+    const φ1 = q.lat * R;
+    c.strokeStyle = `rgba(255,150,120,${(0.25 + 0.6 * strength) * (1 - 0.75 * ang / Math.PI)})`;
+    c.lineWidth = (1 + 1.5 * strength) * this.ui;
+    c.beginPath();
+    let px = null;
+    for (let b = 0; b <= 360; b += 4) {
+      const θ = b * R;
+      const φ2 = Math.asin(Math.sin(φ1) * cosA + Math.cos(φ1) * sinA * Math.cos(θ));
+      const λ2 = q.lon * R + Math.atan2(Math.sin(θ) * sinA * Math.cos(φ1), cosA - Math.sin(φ1) * Math.sin(φ2));
+      const [x, y] = this.project(φ2 / R, λ2 / R);
+      if (px == null || Math.abs(x - px) > this.W / 2) c.moveTo(x, y); else c.lineTo(x, y);
+      px = x;
+    }
+    c.stroke();
+  }
+  c.restore();
+};
+
+EarthMap.prototype.markArrival = function markArrival(strength) {
+  this.arrival = { born: performance.now(), strength };
 };
 
 // Tide stations that are resonating right now glow and pulse on the map.
