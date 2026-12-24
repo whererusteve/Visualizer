@@ -119,6 +119,44 @@ h2 { font-size: 15px; margin: 22px 0 4px; letter-spacing: 0.03em; text-transform
 .hotspot .when small { display: block; color: var(--muted); }
 .empty { color: var(--muted); font-size: 14px; padding: 6px 0; }
 
+/* Fractal view */
+[hidden] { display: none !important; }
+.views { display: flex; gap: 8px; margin-bottom: 10px; }
+.fractal-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; }
+.fractal-stage { position: relative; border-radius: 12px; overflow: hidden; background: #04060d; min-height: 460px; }
+#fractal { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.fractal-caption {
+  position: absolute; left: 10px; bottom: 10px; font-size: 13px; pointer-events: none;
+  background: rgba(7,11,20,0.65); padding: 3px 10px; border-radius: 999px; font-variant-numeric: tabular-nums;
+}
+.fractal-demo {
+  position: absolute; left: 10px; top: 10px; font-size: 13px; pointer-events: none;
+  background: var(--reso); color: #1d1605; padding: 3px 10px; border-radius: 999px; font-weight: 600;
+}
+.fractal-tools { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; }
+.fractal-tools .btn { background: rgba(7,11,20,0.75); font-size: 13px; padding: 5px 12px; }
+.fractal-tools .btn:disabled { opacity: 0.4; cursor: default; }
+.fractal-stage:fullscreen { border-radius: 0; }
+.fractal-key h2 { margin-top: 0; }
+.fractal-key p { margin: 0 0 6px; }
+#fractal-key { list-style: none; margin: 0; padding: 0; }
+#fractal-key button {
+  display: grid; grid-template-columns: 9px auto 1fr; gap: 0 8px; align-items: baseline; width: 100%;
+  background: none; border: 0; border-radius: 8px; padding: 5px 8px; text-align: left; cursor: pointer;
+}
+#fractal-key button:hover, #fractal-key button:focus-visible { background: rgba(255,255,255,0.06); }
+#fractal-key button[aria-pressed="true"] { background: rgba(255,236,190,0.12); }
+#fractal-key i { width: 9px; height: 9px; border-radius: 50%; }
+#fractal-key b { font-weight: 600; font-size: 14px; }
+#fractal-key .val { text-align: right; color: var(--accent); font-size: 13px; font-variant-numeric: tabular-nums; }
+#fractal-key .does { grid-column: 2 / -1; color: var(--muted); font-size: 12.5px; line-height: 1.35; }
+@media (max-width: 900px) {
+  .fractal-wrap { grid-template-columns: minmax(0, 1fr); }
+  .fractal-stage { min-height: 0; aspect-ratio: 4 / 3; }
+  .fractal-caption { bottom: auto; top: 10px; }
+  .fractal-demo { top: 42px; }
+}
+
 /* Cycle dial */
 .cycles-body { display: grid; grid-template-columns: minmax(260px, 400px) 1fr; gap: 12px 28px; align-items: center; margin-top: 10px; }
 #dial { display: block; width: 100%; touch-action: none; }

@@ -23,7 +23,30 @@
   </header>
 
   <main>
-    <section class="map-wrap">
+    <div class="views" role="group" aria-label="Choose a view">
+      <button id="view-map" class="btn on" aria-pressed="true">Map</button>
+      <button id="view-fractal" class="btn" aria-pressed="false">Fractal</button>
+    </div>
+
+    <section class="fractal-wrap" id="fractal-wrap" hidden>
+      <div class="fractal-stage" id="fractal-stage">
+        <canvas id="fractal" role="img" aria-label="A fractal shaped and coloured by the current rhythms at the listening point. The list beside it says what each rhythm does."></canvas>
+        <div class="fractal-caption"><span id="fractal-title"></span> <span id="fractal-time" class="muted"></span></div>
+        <div id="fractal-demo" class="fractal-demo" role="status" hidden></div>
+        <div class="fractal-tools">
+          <button id="fr-in" class="btn" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="fr-out" class="btn" title="Zoom out" aria-label="Zoom out" disabled>−</button>
+          <button id="fr-full" class="btn">Full screen</button>
+        </div>
+      </div>
+      <div class="fractal-key">
+        <h2>How to read it</h2>
+        <p class="muted small">Each rhythm controls one thing. Tap one to see it swing from low to high.</p>
+        <ul id="fractal-key"></ul>
+      </div>
+    </section>
+
+    <section class="map-wrap" id="map-wrap">
       <canvas id="map" aria-label="World map of Earth's rhythms. Tap to move the listening point."></canvas>
       <div id="tooltip" class="tooltip" hidden></div>
       <div class="map-hint">Tap the map to move your listening point</div>
@@ -98,7 +121,7 @@
         The aurora band is an approximation from the global Kp index, not a forecast for your location.
         Tide strength on the dial is estimated from the positions of the sun and moon; local coastlines shift the timing by a day or two.
       </p>
-      <p class="muted small">Keys: space plays or pauses the time-lapse · ← → step 10 minutes (hold shift for an hour) · L returns to live · M turns sound on or off.</p>
+      <p class="muted small">Keys: space plays or pauses the time-lapse · ← → step 10 minutes (hold shift for an hour) · L returns to live · V switches between map and fractal · M turns sound on or off.</p>
     </section>
   </main>
 

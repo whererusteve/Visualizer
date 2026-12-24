@@ -9,6 +9,8 @@ turned on or off for both the map and the sound, so you can watch and hear how t
 
 - **Map**: wind drawn as moving particles, a night shadow with a golden-hour band, the aurora oval,
   27 tide stations around the world that swell and shrink with the water, and recent earthquakes.
+- **Fractal**: the same live data as one abstract picture (switch with the Map / Fractal buttons).
+  See "The fractal view" below.
 - **Timeline**: one lane per rhythm at your *listening point* across 5 days (2 past, 3 forecast).
   Drag it to move through time.
 - **Cycle dial**: three clocks nested inside each other for the listening point: one day, one moon
@@ -31,6 +33,31 @@ turned on or off for both the map and the sound, so you can watch and hear how t
 | Solar wind | NOAA SWPC real-time solar wind (measured, no forecast) | A thin high stream: faster = higher, denser = louder |
 | Aurora / Kp | NOAA SWPC planetary Kp | Wavering tones during storms (Kp 3+) |
 
+### The fractal view
+
+The picture is a Julia set. For every pixel the graphics card repeats one step, "square the number,
+then add c", and asks whether the result flies away or stays. The border between the two is
+crinkled at every scale, like a coastline. One number, c, decides the whole shape, and the time of
+day picks c.
+
+| Rhythm | What it does to the picture |
+|---|---|
+| Time of day | Picks the shape, one lap every 24 hours. Sun height sets the colours |
+| Tide | Smooth edge at low water, frayed into spirals at high water |
+| Moon | Lights the inside, brightest when full and high |
+| Wind | Bends the shape and sends streaks downwind (north is up) |
+| Ocean swell | The shape breathes once per real wave |
+| Air temperature | Tints the edge, blue when cold, orange when hot |
+| Solar wind | How fast the bands stream outwards |
+| Aurora / Kp | Green rays from Kp 3 |
+| Earthquakes | A shock crosses from the quake's compass direction |
+| Resonance | Folds into petals, two for each rhythm lining up |
+
+Tap a rhythm in the list to see it swing from low to high while the rest hold still. Tap the
+picture to zoom in (up to 2000×), drag to move, pinch on a phone. The 👁 toggles apply here too.
+The mapping is an artistic choice, not a scientific model. The logic is in `js/fractal.js`: `draw`
+sets the numbers, `SKY` holds the colours and `FRACTAL_KEY` holds the wording.
+
 ### Seismic waves
 
 Every M5+ quake draws its wave front on the map as a ring that spreads at about 4 km per second,
@@ -43,7 +70,8 @@ the speed of the surface waves. It takes roughly 80 minutes to reach the far sid
   (`#lat=…&lon=…&place=…&t=…`).
 - **Record clip** saves a video of the map with its sound and a caption strip, up to 90 seconds.
   It records in the browser; nothing is uploaded. Most browsers save `.webm`, Safari saves `.mp4`.
-- Keys: space plays or pauses, ← → step 10 minutes (shift for an hour), L goes live, M toggles sound.
+- Keys: space plays or pauses, ← → step 10 minutes (shift for an hour), L goes live, V switches view, M toggles
+  sound.
 
 ### Resonance
 
@@ -102,6 +130,7 @@ js/main.js          wiring: state, controls, playback, readouts
 js/data.js          one fetch function per data source
 js/astro.js         sun and moon maths
 js/map.js           the world map and its layers
+js/fractal.js       the fractal view (WebGL)
 js/timeline.js      the stacked lanes underneath
 js/dial.js          the day / moon month / year dial
 js/resonance.js     finds peak moments and how closely they line up

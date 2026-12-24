@@ -1,5 +1,6 @@
 import { EarthMap, SEISMIC_KM_S } from './map.js';
 import { CycleDial } from './dial.js';
+import { FractalView, FRACTAL_KEY } from './fractal.js';
 import { Timeline } from './timeline.js';
 import { Sonifier } from './audio.js';
 import {
@@ -67,6 +68,7 @@ const state = {
   mode: Number.isFinite(linkT) ? 'paused' : 'live', // 'live' | 'play' | 'paused'
   speed: SPEEDS.includes(+link.get('speed')) ? +link.get('speed') : 3600,
   inWindow: true,
+  view: ['map', 'fractal'].includes(link.get('view')) ? link.get('view') : prefs.view || 'map',
   t0: now - 2 * DAY,
   t1: now + 3 * DAY,
   loc: linkLoc || prefs.loc || { lat: 49.375, lon: -123.275, name: 'Horseshoe Bay, BC' },
@@ -80,13 +82,14 @@ const state = {
   kpNow: null,
 };
 state.utcOffset = Math.round(state.loc.lon / 15) * 3600;
-const savePrefs = () => { try { localStorage.setItem('er-prefs', JSON.stringify({ loc: state.loc, layers: state.layers })); } catch { /* ignore */ } };
+const savePrefs = () => { try { localStorage.setItem('er-prefs', JSON.stringify({ loc: state.loc, layers: state.layers, view: state.view })); } catch { /* ignore */ } };
 
 const $ = (id) => document.getElementById(id);
 const audio = new Sonifier();
 let map;
 let timeline;
 let dial;
+let fractal;
 
 // ---------- UI: layers ----------
 function buildLayerList() {
@@ -279,6 +282,7 @@ function shareLink() {
     q.set('t', new Date(Math.round(state.t / 60000) * 60000).toISOString().replace(':00.000Z', 'Z'));
     q.set('speed', state.speed);
   }
+  if (state.view === 'fractal') q.set('view', 'fractal');
   return `${location.origin}${location.pathname}#${q}`;
 }
 
@@ -301,7 +305,7 @@ async function share() {
 }
 
 // ---------- Record a clip ----------
-// Films the map with a caption strip and records the sound alongside it, then
+// Films the current view (map or fractal) with a caption strip and records the sound alongside it, then
 // saves the result as a video file. Everything happens in the browser.
 let rec = null;
 const REC_MAX_MS = 90000;
@@ -348,7 +352,21 @@ function drawRecordingFrame(nowPerf) {
   if (el > REC_MAX_MS) { stopRecording(); return; }
   c.fillStyle = '#070b14';
   c.fillRect(0, 0, cv.width, cv.height);
-  c.drawImage($('map'), 0, 0, 1280, 640);
+  // Fill a 1280×640 frame, trimming whichever side sticks out
+  const src = state.view === 'fractal' ? $('fractal') : $('map');
+  const scale = Math.max(1280 / src.width, 640 / src.height);
+  const sw = 1280 / scale;
+  const sh = 640 / scale;
+  c.globalAlpha = state.view === 'fractal' ? 0.35 : 1;
+  c.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh, 0, 0, 1280, 640);
+  c.globalAlpha = 1;
+  if (state.view === 'fractal') {
+    // The fractal must not be trimmed: show all of it over that dimmed backdrop.
+    const fit = Math.min(1280 / src.width, 640 / src.height);
+    const fw = src.width * fit;
+    const fh = src.height * fit;
+    c.drawImage(src, (1280 - fw) / 2, (640 - fh) / 2, fw, fh);
+  }
   c.textBaseline = 'middle';
   c.fillStyle = '#e6ebf5';
   c.font = '600 26px system-ui, sans-serif';
@@ -462,12 +480,89 @@ function goToHotspot(x) {
   state.t = Math.max(state.t0, x.m.t - 90 * 60000);
   lastT = state.t;
   if (state.mode === 'play') audio.transition(); else setMode('play');
-  document.querySelector('.map-wrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.querySelector('.views').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// ---------- Fractal view ----------
+function setView(view) {
+  state.view = fractal.ok ? view : 'map';
+  const fr = state.view === 'fractal';
+  $('map-wrap').hidden = fr;
+  $('fractal-wrap').hidden = !fr;
+  for (const v of ['map', 'fractal']) {
+    $(`view-${v}`).classList.toggle('on', v === state.view);
+    $(`view-${v}`).setAttribute('aria-pressed', String(v === state.view));
+  }
+  if (fr) fractal.resize(); else map.resize();
+  savePrefs();
+}
+
+function setupFractal() {
+  fractal = new FractalView($('fractal'));
+  if (!fractal.ok) { $('view-fractal').disabled = true; $('view-fractal').title = 'This browser can’t draw the fractal (WebGL is unavailable).'; }
+  $('view-map').addEventListener('click', () => setView('map'));
+  $('view-fractal').addEventListener('click', () => setView('fractal'));
+  $('fr-in').addEventListener('click', () => fractal.zoomBy(2));
+  $('fr-out').addEventListener('click', () => fractal.zoomBy(0.5));
+  fractal.onView = (zoom) => { $('fr-out').disabled = zoom <= 1; };
+  const stage = $('fractal-stage');
+  if (!stage.requestFullscreen) $('fr-full').hidden = true;
+  $('fr-full').addEventListener('click', () => (document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen()));
+  document.addEventListener('fullscreenchange', () => { $('fr-full').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen'; });
+  new ResizeObserver(() => fractal.resize()).observe(stage);
+  for (const k of FRACTAL_KEY) {
+    const li = document.createElement('li');
+    li.innerHTML = `<button aria-pressed="false"><i style="background:${k.color}"></i><b>${k.name}</b><span class="val" id="fk-${k.id}">—</span><span class="does">${k.does}</span></button>`;
+    li.firstChild.addEventListener('click', () => {
+      fractal.showMe(k.id);
+      // On a phone the list sits below the picture, so bring the picture back.
+      if (stage.getBoundingClientRect().top < 0) stage.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    li.firstChild.id = `fkb-${k.id}`;
+    $('fractal-key').appendChild(li);
+  }
+}
+
+function updateFractalKey(s) {
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  const vals = {
+    sun: `sun ${s.sunAlt.toFixed(0)}°`,
+    tide: s.tideNorm != null ? `${pct(s.tideNorm)} full ${s.tideRising ? '↑' : '↓'}` : null,
+    moon: `${pct(s.moonFraction)} lit, ${s.moonAlt > 0 ? 'up' : 'set'}`,
+    wind: s.windSpeed != null ? `${(s.windSpeed * 3.6).toFixed(0)} km/h` : null,
+    swell: s.swellH != null && s.swellP ? `${s.swellH.toFixed(1)} m, ${s.swellP.toFixed(0)} s` : null,
+    temp: s.temp != null ? `${s.temp.toFixed(1)} °C` : null,
+    solar: s.solar ? `${s.solar.speed} km/s` : null,
+    aurora: s.kp != null ? `Kp ${s.kp.toFixed(1)}` : null,
+    quakes: state.inWindow && state.data.quakes ? `${state.data.quakes.filter((q) => q.t <= state.t && state.t - q.t < DAY).length} in 24 h` : null,
+    reso: state.resoNow ? pct(state.resoNow.R) : null,
+  };
+  for (const k of FRACTAL_KEY) {
+    const txt = !state.layers[k.layer].show ? 'off' : vals[k.id] ?? 'no data';
+    if ($(`fk-${k.id}`).textContent !== txt) $(`fk-${k.id}`).textContent = txt;
+    $(`fkb-${k.id}`).setAttribute('aria-pressed', String(fractal.demo?.key === k));
+  }
+  $('fractal-title').textContent = momentTitle();
+  $('fractal-time').textContent = $('time-local').textContent;
+  const demo = $('fractal-demo');
+  demo.hidden = !fractal.demo;
+  if (fractal.demo) demo.textContent = `Demo: ${fractal.demo.key.name}. Not live data.`;
+}
+
+// Compass direction from one place to another along the globe, in radians from north.
+function bearing(a, b) {
+  const r = Math.PI / 180;
+  const d = (b.lon - a.lon) * r;
+  return Math.atan2(Math.sin(d) * Math.cos(b.lat * r),
+    Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos(d));
 }
 
 // ---------- Quakes ----------
 function triggerQuake(q) {
-  if (state.layers.quakes.show) map.addRipple(q.lat, q.lon, q.mag);
+  if (state.layers.quakes.show) {
+    map.addRipple(q.lat, q.lon, q.mag);
+    fractal.shock(bearing(state.loc, q), (q.mag - 2.5) / 5);
+  }
   if (state.layers.quakes.sound) audio.quake(q.mag, q.lon);
 }
 
@@ -485,6 +580,7 @@ function checkQuakeCrossings() {
   for (const a of state.arrivals || []) {
     if (a.t > from && a.t <= to && state.layers.quakes.show) {
       map.markArrival(a.strength);
+      fractal.shock(a.bearing, a.strength);
       if (state.layers.quakes.sound) audio.rumble(a.strength);
     }
   }
@@ -496,7 +592,7 @@ function computeArrivals() {
   const { lat, lon } = state.loc;
   return (state.data.quakes || []).filter((q) => q.mag >= 5.5).map((q) => {
     const km = distanceKm(lat, lon, q.lat, q.lon);
-    return { t: q.t + (km / SEISMIC_KM_S) * 1000, strength: Math.min(1, (q.mag - 5) / 3) * (1 - 0.7 * km / 20015) };
+    return { t: q.t + (km / SEISMIC_KM_S) * 1000, bearing: bearing(state.loc, q), strength: Math.min(1, (q.mag - 5) / 3) * (1 - 0.7 * km / 20015) };
   });
 }
 
@@ -623,6 +719,7 @@ function setupKeys() {
     else if (e.key === 'ArrowLeft') { e.preventDefault(); scrub(state.t - step, true); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); scrub(state.t + step, true); }
     else if (e.key === 'l' || e.key === 'L') setMode('live');
+    else if (e.key === 'v' || e.key === 'V') setView(state.view === 'map' ? 'fractal' : 'map');
     else if (e.key === 'm' || e.key === 'M') setListening(!audio.running);
   });
 }
@@ -680,8 +777,11 @@ function frame(nowPerf) {
   }
   state.resoNow = resonanceAt(state.reso.events, state.t);
   checkQuakeCrossings();
-  map.setWindTime(state.data.wind, state.t);
-  map.draw(state, dt);
+  if (state.view === 'fractal') fractal.draw(state, dt, !!rec);
+  else {
+    map.setWindTime(state.data.wind, state.t);
+    map.draw(state, dt);
+  }
   timeline.draw(state);
   dial.draw(state);
   if (rec) drawRecordingFrame(nowPerf);
@@ -689,6 +789,8 @@ function frame(nowPerf) {
     const s = sample();
     updateReadouts(s);
     updateCycleFacts();
+    fractal.update(s, state);
+    if (state.view === 'fractal') updateFractalKey(s);
     state.hotNow = (state.hotspots || []).map((h) => ({ h, R: resonanceAt(h.events, state.t).R }));
     renderHotspots();
     lastReadout = nowPerf;
@@ -717,6 +819,8 @@ async function boot() {
   setupTransport();
   setupTooltip($('map'));
   setupKeys();
+  setupFractal();
+  setView(state.view);
 
   $('map').addEventListener('click', (e) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -731,7 +835,7 @@ async function boot() {
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { map.resize(); timeline.layout(state); dial.resize(); }, 150);
+    resizeTimer = setTimeout(() => { if (state.view === 'map') map.resize(); timeline.layout(state); dial.resize(); }, 150);
   });
 
   loadAll();
