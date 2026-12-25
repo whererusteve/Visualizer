@@ -1,10 +1,16 @@
 // World map renderer (equirectangular projection, centred on the listening point).
-import { subSolar, subLunar, altitudeFrom, geomagneticLat, auroraEdge, moonIllumination } from './astro.js';
+import { subSolar, subLunar, auroraEdge, moonIllumination } from './astro.js';
 import { WIND_GRID, sampleSeries } from './data.js';
 import { RHYTHMS } from './resonance.js';
 
-const SHADE_W = 360;
-const SHADE_H = 180;
+const RAD = Math.PI / 180;
+// Geomagnetic north pole (same tilted-dipole model as astro.js)
+const GM_SIN = Math.sin(80.8 * RAD);
+const GM_COS = Math.cos(80.8 * RAD);
+const GM_LON = -72.6;
+// Smooth 0→1 ramp, and a soft rounded bump (1 at 0, 0 at |x| ≥ 1) with no hard corners.
+const smooth01 = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+const bump = (x) => { const t = 1 - x * x; return t > 0 ? t * t : 0; };
 
 export class EarthMap {
   constructor(canvas, landGeo) {
@@ -14,10 +20,8 @@ export class EarthMap {
     this.centerLon = 0;
     this.base = document.createElement('canvas');
     this.shade = document.createElement('canvas');
-    this.shade.width = SHADE_W;
-    this.shade.height = SHADE_H;
     this.shadeCtx = this.shade.getContext('2d');
-    this.shadeImg = this.shadeCtx.createImageData(SHADE_W, SHADE_H);
+    this.shadeKey = '';
     this.trails = document.createElement('canvas');
     this.particles = [];
     this.windNow = null;
@@ -26,16 +30,6 @@ export class EarthMap {
     this.lastResoPulse = 0;
     const css = getComputedStyle(document.documentElement);
     this.rcolors = Object.fromEntries(Object.entries(RHYTHMS).map(([k, d]) => [k, css.getPropertyValue(d.color).trim() || '#fff']));
-    // Geomagnetic latitude per shade pixel never changes, so compute it once.
-    this.gmLat = new Float32Array(SHADE_W * SHADE_H);
-    this.sinLat = new Float32Array(SHADE_H);
-    this.cosLat = new Float32Array(SHADE_H);
-    for (let y = 0; y < SHADE_H; y++) {
-      const lat = 90 - (y + 0.5);
-      this.sinLat[y] = Math.sin((lat * Math.PI) / 180);
-      this.cosLat[y] = Math.cos((lat * Math.PI) / 180);
-      for (let x = 0; x < SHADE_W; x++) this.gmLat[y * SHADE_W + x] = geomagneticLat(lat, x + 0.5 - 180);
-    }
     this.resize();
   }
 
@@ -52,6 +46,7 @@ export class EarthMap {
       c.height = Math.round(h * dpr);
     }
     this.drawBase();
+    this.sizeShade();
     const n = Math.min(3500, Math.round((w * h) / 420));
     this.ui = Math.max(0.55, Math.min(1, w / 1100)); // marker size scale for small screens
     this.particles = Array.from({ length: n }, () => this.spawn({}));
@@ -60,6 +55,7 @@ export class EarthMap {
   setCenter(lon) {
     if (lon === this.centerLon) return;
     this.centerLon = lon;
+    this.gmLat = null; // geomagnetic grid follows the map centre
     this.trails.getContext('2d').clearRect(0, 0, this.trails.width, this.trails.height);
   }
 
@@ -90,65 +86,126 @@ export class EarthMap {
     c.fillStyle = css.getPropertyValue('--land').trim() || '#24364a';
     c.strokeStyle = css.getPropertyValue('--coast').trim() || '#3d5873';
     c.lineWidth = 0.6;
+    // Land that crosses the 180° line (eastern Russia, Fiji, Antarctica) is
+    // "unwrapped" so its outline never jumps across the whole map, then drawn
+    // three times (shifted one map-width left and right) so both halves show.
     c.beginPath();
     const geoms = this.land.type === 'FeatureCollection' ? this.land.features.map((f) => f.geometry) : [this.land.geometry || this.land];
     for (const g of geoms) {
       const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
       for (const poly of polys) for (const ring of poly) {
-        ring.forEach(([lon, lat], i) => {
-          const x = ((lon + 180) / 360) * W;
-          const y = ((90 - lat) / 180) * H;
-          if (i) c.lineTo(x, y); else c.moveTo(x, y);
+        let prev = null;
+        let shift = 0;
+        const pts = ring.map(([lon, lat]) => {
+          if (prev != null) { const d = lon + shift - prev; if (d > 180) shift -= 360; else if (d < -180) shift += 360; }
+          prev = lon + shift;
+          return [prev, lat];
         });
-        c.closePath();
+        for (const k of [-W, 0, W]) {
+          pts.forEach(([lon, lat], i) => {
+            const x = ((lon + 180) / 360) * W + k;
+            const y = ((90 - lat) / 180) * H;
+            if (i) c.lineTo(x, y); else c.moveTo(x, y);
+          });
+          c.closePath();
+        }
       }
     }
-    c.fill('evenodd');
+    c.fill('nonzero');
     c.stroke();
   }
 
   // Blit a 0°-centred image so that centerLon sits in the middle.
   blitCentered(img) {
     const { W, H } = this;
-    const off = ((((W / 2 - ((this.centerLon + 180) / 360) * W) % W) + W) % W);
+    let off = ((((W / 2 - ((this.centerLon + 180) / 360) * W) % W) + W) % W);
+    off = Math.round(off * this.dpr) / this.dpr; // whole device pixels: no seam where copies meet
     this.ctx.drawImage(img, off, 0, W, H);
     this.ctx.drawImage(img, off - W, 0, W, H);
   }
 
+  // Shading grid sized to the screen: about one cell per 2 device pixels
+  // (between 360 and 800 cells across), so it stays smooth on big displays.
+  sizeShade() {
+    const sw = Math.max(360, Math.min(800, Math.round((this.W * this.dpr) / 2)));
+    const sh = Math.round(sw / 2);
+    if (this.shade.width === sw && this.shadeImg) return;
+    this.shade.width = sw;
+    this.shade.height = sh;
+    this.shadeImg = this.shadeCtx.createImageData(sw, sh);
+    this.sinLat = new Float32Array(sh);
+    this.cosLat = new Float32Array(sh);
+    for (let y = 0; y < sh; y++) {
+      const lat = 90 - ((y + 0.5) / sh) * 180;
+      this.sinLat[y] = Math.sin(lat * RAD);
+      this.cosLat[y] = Math.cos(lat * RAD);
+    }
+    this.gmLat = null;
+    this.shadeKey = '';
+  }
+
+  // Column x of the shading grid → longitude, already centred on the listening point.
+  shadeLon(x) { return this.centerLon - 180 + ((x + 0.5) / this.shade.width) * 360; }
+
+  // Geomagnetic latitude for every cell (recomputed only when size or centre changes).
+  buildGmLat() {
+    const sw = this.shade.width;
+    const sh = this.shade.height;
+    const cosDl = new Float32Array(sw);
+    for (let x = 0; x < sw; x++) cosDl[x] = Math.cos((this.shadeLon(x) - GM_LON) * RAD);
+    this.gmLat = new Float32Array(sw * sh);
+    for (let y = 0; y < sh; y++) {
+      const a = this.sinLat[y] * GM_SIN;
+      const b = this.cosLat[y] * GM_COS;
+      for (let x = 0; x < sw; x++) this.gmLat[y * sw + x] = Math.asin(a + b * cosDl[x]) / RAD;
+    }
+  }
+
+  // Night shadow, golden-hour glow and aurora, drawn straight in screen layout
+  // (no copies stitched together). Every edge uses a soft curve, never a hard step.
   updateShade(ms, showNight, kp) {
+    const sw = this.shade.width;
+    const sh = this.shade.height;
+    // Skip work when nothing visible has changed (e.g. live mode between ticks).
+    const key = `${Math.round(ms / 20000)}|${showNight}|${kp}|${this.centerLon}|${sw}`;
+    if (key === this.shadeKey) return;
+    this.shadeKey = key;
+    if (kp != null && !this.gmLat) this.buildGmLat();
     const sun = subSolar(ms);
     const d = this.shadeImg.data;
-    const sinD = Math.sin((sun.lat * Math.PI) / 180);
-    const cosD = Math.cos((sun.lat * Math.PI) / 180);
-    const cosH = new Float32Array(SHADE_W);
-    for (let x = 0; x < SHADE_W; x++) cosH[x] = Math.cos(((x + 0.5 - 180 - sun.lon) * Math.PI) / 180);
-    const edge = kp == null ? null : auroraEdge(kp);
+    const sinD = Math.sin(sun.lat * RAD);
+    const cosD = Math.cos(sun.lat * RAD);
+    const cosH = new Float32Array(sw);
+    for (let x = 0; x < sw; x++) cosH[x] = Math.cos((this.shadeLon(x) - sun.lon) * RAD);
+    const centre = kp == null ? null : auroraEdge(kp) + 4;
     const auroraStrength = kp == null ? 0 : Math.min(1, 0.25 + kp / 7);
-    for (let y = 0; y < SHADE_H; y++) {
-      const sL = this.sinLat[y];
-      const cL = this.cosLat[y];
-      for (let x = 0; x < SHADE_W; x++) {
-        const i = y * SHADE_W + x;
-        const alt = (Math.asin(sL * sinD + cL * cosD * cosH[x]) * 180) / Math.PI;
+    for (let y = 0; y < sh; y++) {
+      const sL = this.sinLat[y] * sinD;
+      const cL = this.cosLat[y] * cosD;
+      for (let x = 0; x < sw; x++) {
+        const i = y * sw + x;
+        const sAlt = sL + cL * cosH[x];
+        const alt = (sAlt + (sAlt * sAlt * sAlt) / 6) / RAD; // ≈ asin, in degrees (fine near the horizon)
         let r = 0, g = 0, b = 0, a = 0;
         if (showNight) {
-          const night = Math.min(1, Math.max(0, -alt / 15)); // 0 at sunset → 1 at 15° below
-          a = night * 0.75;
+          a = 0.75 * smooth01(-alt / 15); // soft fade from sunset to 15° below
           r = 3; g = 7; b = 24;
-          // golden-hour glow along the terminator
-          const glow = Math.max(0, 1 - Math.abs(alt + 1) / 5);
-          if (glow > 0) { r = 255 * glow + r * (1 - glow); g = 130 * glow + g * (1 - glow); b = 50 * glow + b * (1 - glow); a = Math.max(a, 0.22 * glow); }
-        }
-        if (edge != null && alt < -4) {
-          const gm = Math.abs(this.gmLat[i]);
-          const band = Math.max(0, 1 - Math.abs(gm - (edge + 4)) / 4.5);
-          if (band > 0) {
-            const k = band * auroraStrength * Math.min(1, (-alt - 4) / 8);
-            r = r * (1 - k) + 70 * k; g = g * (1 - k) + 255 * k; b = b * (1 - k) + 150 * k;
-            a = Math.max(a, 0.15 + 0.55 * k);
+          const glow = bump((alt + 1) / 6); // golden-hour band along the terminator
+          if (glow > 0) {
+            r += (255 - r) * glow; g += (130 - g) * glow; b += (50 - b) * glow;
+            a = Math.max(a, 0.22 * glow);
           }
         }
-        d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; d[i * 4 + 3] = a * 255;
+        if (centre != null && alt < -3) {
+          const band = bump((Math.abs(this.gmLat[i]) - centre) / 5);
+          if (band > 0) {
+            const k = band * auroraStrength * smooth01((-alt - 3) / 9);
+            r += (70 - r) * k; g += (255 - g) * k; b += (150 - b) * k;
+            a = Math.max(a, 0.7 * k);
+          }
+        }
+        const o = i * 4;
+        d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = a * 255;
       }
     }
     this.shadeCtx.putImageData(this.shadeImg, 0, 0);
@@ -263,7 +320,7 @@ export class EarthMap {
 
     if (L.daynight.show || (L.aurora.show && state.kpNow != null)) {
       this.updateShade(state.t, L.daynight.show, L.aurora.show ? state.kpNow : null);
-      this.blitCentered(this.shade);
+      c.drawImage(this.shade, 0, 0, W, H);
     }
 
     if (L.wind.show && state.inWindow) {
